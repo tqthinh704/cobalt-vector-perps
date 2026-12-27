@@ -2,9 +2,11 @@
 
 import base64
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -43,6 +45,9 @@ def api_json(base_url, api_key, path, payload=None, method=None, timeout=15):
 
 def describe_http_error(exc):
     if isinstance(exc, HTTPError):
+        cached = getattr(exc, "_safe_description", None)
+        if cached is not None:
+            return cached
         descriptions = {
             400: "bad request", 401: "authentication failed", 403: "access denied",
             404: "route or resource not found", 408: "request timed out",
@@ -54,7 +59,22 @@ def describe_http_error(exc):
             detail = "server error"
         else:
             detail = descriptions.get(exc.code, "request failed")
-        return f"HTTP {exc.code} ({detail})"
+        try:
+            with exc:
+                doc = json.loads(exc.read(4096))
+        except (OSError, ValueError, HTTPException, RecursionError):
+            doc = None
+        if isinstance(doc, dict):
+            if isinstance(doc.get("error"), dict):
+                doc = doc["error"]
+            details = doc.get("details")
+            fields = (doc.get("code"), details.get("reason") if isinstance(details, dict) else None)
+            identifiers = [field for field in fields
+                           if isinstance(field, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", field)]
+            if identifiers:
+                detail = ": ".join(identifiers)
+        exc._safe_description = f"HTTP {exc.code} ({detail})"
+        return exc._safe_description
     return type(exc).__name__
 
 

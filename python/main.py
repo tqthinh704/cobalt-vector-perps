@@ -214,12 +214,12 @@ def public_info(payload, on_rate_limit=None):
         try:
             return api_json(INFO_URL, None, "/info", payload, timeout=10)
         except HTTPError as exc:
-            exc.close()
             delay = retry_delay(exc.headers) if exc.code == 429 else 1
             if exc.code == 429 and on_rate_limit is not None:
                 on_rate_limit(delay)
             if attempt or (exc.code != 429 and exc.code < 500):
                 raise
+            exc.close()
         except (*NETWORK_ERRORS, ValueError):
             if attempt:
                 raise
@@ -346,14 +346,28 @@ def order_timestamp(order):
     return None
 
 
-def limit_price(bid, ask, side, tick):
+def quantize_limit_price(raw_price, buying, meta_inc=ZERO, qty_inc=None):
+    sz_decimals = max(0, -qty_inc.normalize().as_tuple().exponent) if qty_inc is not None else 0
+    dec_step = D(10) ** -max(0, 6 - sz_decimals)
+    rounding = ROUND_FLOOR if buying else ROUND_CEILING
+    magnitude = raw_price.adjusted()
+    step = max(meta_inc, D(10) ** (magnitude - 4), dec_step)
+    price = (raw_price / step).to_integral_value(rounding=rounding) * step
+    if price and price.adjusted() != magnitude:
+        step = max(meta_inc, D(10) ** (price.adjusted() - 4), dec_step)
+        price = (raw_price / step).to_integral_value(rounding=rounding) * step
+    return price.normalize()
+
+
+def limit_price(bid, ask, side, tick=ZERO, qty_increment=None):
     buying = side == "buy"
     touch = ask if buying else bid
-    price = touch * (1 + COLLAR if buying else 1 - COLLAR)
-    rounding = ROUND_FLOOR if buying else ROUND_CEILING
-    price = (price / tick).to_integral_value(rounding=rounding) * tick
+    raw_price = touch * (1 + COLLAR if buying else 1 - COLLAR)
+    price = quantize_limit_price(raw_price, buying, tick, qty_increment)
+    if (buying and price < ask) or (not buying and price > bid):
+        price = quantize_limit_price(touch, not buying, tick, qty_increment)
     if price <= ZERO or (buying and price < ask) or (not buying and price > bid):
-        raise ValueError("Price increment prevents a marketable order inside the collar")
+        raise ValueError("Price increment prevents a positive marketable limit")
     return price
 
 
@@ -487,15 +501,15 @@ class Trader:
                 raise ValueError("Accepted order did not echo its client tag")
             LOG.info("Accepted %s %s %s (%s)", side, qty, symbol, tag)
         except HTTPError as exc:
-            exc.close()
+            error = describe_http_error(exc)
             if 400 <= exc.code < 500 and exc.code not in {408, 409, 425, 499}:
                 del pending[symbol]
                 self.save()
-                LOG.warning("Order rejected for %s %s (%s)", symbol, tag, describe_http_error(exc))
+                LOG.warning("Order rejected for %s %s (%s)", symbol, tag, error)
                 if exc.code == 429:
                     raise
             else:
-                LOG.warning("Unconfirmed order for %s %s (%s)", symbol, tag, describe_http_error(exc))
+                LOG.warning("Unconfirmed order for %s %s (%s)", symbol, tag, error)
         except (*NETWORK_ERRORS, ValueError) as exc:
             LOG.warning("Unconfirmed order for %s %s (%s)", symbol, tag, describe_http_error(exc))
 
@@ -632,14 +646,14 @@ class Trader:
                 raise ValueError("No position price available to size the exit")
             price = None
             sizing_price = mark
+            increment = positive(instrument["qty_increment"])
             if not market_exit:
                 bid, ask = self.market.book(symbol.split("-", 1)[0])
                 if not closing and (ask - bid) / ((ask + bid) / 2) > COLLAR:
                     return False
                 tick = first_field(instrument, "price_increment", "tick_size", "price_tick", "price_tick_size")
-                price = limit_price(bid, ask, side, positive(tick)) if tick is not None else (ask if side == "buy" else bid)
+                price = limit_price(bid, ask, side, positive(tick) if tick is not None else ZERO, increment)
                 sizing_price = max(mark, ask, price)
-            increment = positive(instrument["qty_increment"])
             minimum = ZERO if closing else positive(instrument["min_qty"])
             qty_cap = ORDER_CAP * equity / sizing_price
             held = abs(position.qty) if closing else None
@@ -686,7 +700,6 @@ def main():
                     if isinstance(exc, HTTPError):
                         if exc.code == 429:
                             delay = retry_delay(exc.headers)
-                        exc.close()
                     if once:
                         return 1
                 if once:

@@ -131,6 +131,28 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(bot.limit_price(D("100"), D("100.01"), "buy", D("0.01")), D("100.16"))
         self.assertEqual(bot.limit_price(D("100"), D("100.01"), "sell", D("0.01")), D("99.85"))
 
+    def test_hyperliquid_dynamic_limit_ticks(self):
+        cases = [
+            ("799.23934", False, "0.0001", "0.01", "799.24"),
+            ("49313.86", True, "0.1", "0.00001", "49313"),
+            ("1580.867", True, "0.01", "0.0001", "1580.8"),
+            ("59.87067", True, "0.0001", "0.01", "59.870"),
+            ("0.802562", True, "0.000001", "1", "0.80256"),
+            ("999.999", False, "0.0001", "0.001", "1000"),
+            ("999.999", True, "0.0001", "0.001", "999.99"),
+        ]
+        for raw, buying, meta_inc, qty_inc, expected in cases:
+            with self.subTest(raw=raw, buying=buying):
+                self.assertEqual(
+                    bot.quantize_limit_price(D(raw), buying, D(meta_inc), D(qty_inc)),
+                    D(expected),
+                )
+        self.assertEqual(bot.quantize_limit_price(D("0.00802562"), True), D("0.008025"))
+
+    def test_narrow_collar_rounds_touch_in_marketable_direction(self):
+        self.assertEqual(bot.limit_price(D("100"), D("100.01"), "buy", D("1")), D("101"))
+        self.assertEqual(bot.limit_price(D("100.99"), D("101"), "sell", D("1")), D("100"))
+
     def test_market_data_retries_rate_limit_once(self):
         with patch.object(bot, "api_json", side_effect=[http_error(429, {"Retry-After": "999"}), []]) as read:
             with patch.object(bot.time, "sleep") as sleep:
@@ -361,6 +383,20 @@ class TraderTests(unittest.TestCase):
 
 
 class BindTests(unittest.TestCase):
+    def test_http_error_reads_only_structured_identifiers_and_closes_response(self):
+        body = io.BytesIO(
+            b'{"code":"order_refused","details":{"reason":"price_increment",'
+            b'"message":"private response text"}}'
+        )
+        exc = HTTPError("https://example.invalid", 422, "", {}, body)
+        self.assertEqual(bind.describe_http_error(exc), "HTTP 422 (order_refused: price_increment)")
+        self.assertTrue(body.closed)
+
+        unsafe = io.BytesIO(br'{"code":"Bearer private","details":{"reason":"extra\nline"}}')
+        exc = HTTPError("https://example.invalid", 422, "", {}, unsafe)
+        self.assertEqual(bind.describe_http_error(exc), "HTTP 422 (order or parameters rejected)")
+        self.assertTrue(unsafe.closed)
+
     def test_nonce_and_wrapper(self):
         nonce = bind.compute_bind_nonce("predicted-perps-week-01", "account", "agent")
         self.assertRegex(nonce, r"^mf1:[a-z2-7]{40}$")

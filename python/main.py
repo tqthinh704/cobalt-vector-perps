@@ -384,6 +384,8 @@ class Trader:
         while True:
             doc = self.request(path)
             yield from items(doc)
+            if doc.get("has_more") is False:
+                return
             cursor = doc.get("next_cursor")
             if not cursor:
                 if doc.get("has_more"):

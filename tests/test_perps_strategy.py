@@ -234,6 +234,12 @@ class TraderTests(unittest.TestCase):
         self.assertEqual(saved["pending"], {})
         self.assertIn(SYMBOL, saved["cooldown"])
 
+    def test_orders_stops_at_final_page_with_truthy_cursor(self):
+        row = order("mf1.a1b2c3d4.1")
+        self.request.return_value = {"has_more": False, "next_cursor": 1, "items": [row]}
+        self.assertEqual(list(self.trader.orders()), [row])
+        self.request.assert_called_once_with("/v1/orders")
+
     def test_server_error_reconciles_across_order_pages(self):
         self.request.side_effect = http_error(503)
         self.submit()

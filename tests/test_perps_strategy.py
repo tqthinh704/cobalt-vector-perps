@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from uuid import uuid4
 
+import main as offline
 from python import bind
 from python import main as bot
 
@@ -393,6 +394,19 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(self.run_offline(second, override=True, fallback=True).returncode, 0)
         self.assertEqual(first.read_bytes(), original)
         self.assertEqual(second.read_bytes(), original)
+
+    def test_sets_readable_permissions_before_publishing(self):
+        self.source.write_text(json.dumps(self.receipt), encoding="utf-8")
+        output = self.root / "out" / "PREDICTED.json"
+        with patch.dict(os.environ, {"MAKEFUN_BOT_DIR": str(self.root)}):
+            with patch.object(sys, "argv", ["main.py", "--output", str(output)]):
+                with patch.object(offline.os, "chmod", wraps=os.chmod) as chmod:
+                    offline.main()
+        chmod.assert_called_once()
+        temp_path, mode = chmod.call_args.args
+        self.assertEqual(mode, 0o644)
+        self.assertEqual(temp_path.parent, output.parent)
+        self.assertNotEqual(temp_path, output)
 
     def test_rejects_invalid_receipts(self):
         output = self.root / "out" / "PREDICTED.json"

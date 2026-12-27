@@ -56,6 +56,7 @@ def main():
         try:
             with temp:
                 temp.write(data)
+            os.chmod(temp_path, 0o644)
             temp_path.replace(output)
         finally:
             temp_path.unlink(missing_ok=True)
